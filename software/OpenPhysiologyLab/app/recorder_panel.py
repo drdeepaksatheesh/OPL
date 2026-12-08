@@ -91,6 +91,59 @@ def build_electrode_pin_mapping(signal_type=None, protocol_name=None, electrode_
     protocol = str(protocol_name or "")
     placement = str(electrode_placement or "")
 
+    # OPL_EINTHOVEN_3LEAD_V01
+    # Experimentally validated NPG Lite three-channel limb-axis acquisition.
+    # Raw polarity is chosen for ADC headroom; textbook signs are restored only in analysis.
+    if protocol == "ECG_EINTHOVEN_3LEAD_30S":
+        return {
+            "schema_version": "0.2",
+            "signal_type": "ECG",
+            "configuration_label": "Simultaneous Einthoven 3-lead limb ECG / NPG Lite headroom-friendly polarity",
+            "device_family": "NPG Lite VibZ+ / compatible 3-channel differential input",
+            "channels_requested": 3,
+            "common_negative_policy": "CN not used for A0N/A1N/A2N; all three channels remain differential.",
+            "pin_mapping": {
+                "A0P": "RA / right arm",
+                "A0N": "LA / left arm",
+                "A1P": "RA / right arm",
+                "A1N": "LL / left leg",
+                "A2P": "LA / left arm",
+                "A2N": "LL / left leg",
+                "REF": "RL / right leg",
+            },
+            "body_mapping": {
+                "RA / right arm": ["A0P", "A1P"],
+                "LA / left arm": ["A0N", "A2P"],
+                "LL / left leg": ["A1N", "A2N"],
+                "RL / right leg": ["REF"],
+            },
+            "raw_channel_meaning": {
+                "ch1": "RA - LA",
+                "ch2": "RA - LL",
+                "ch3": "LA - LL",
+            },
+            "textbook_analysis_transform": {
+                "Lead I": "-ch1 = LA - RA",
+                "Lead II": "-ch2 = LL - RA",
+                "Lead III": "-ch3 = LL - LA",
+            },
+            "einthoven_test": "Lead II ≈ Lead I + Lead III; residual = II - (I + III)",
+            "validation_note": (
+                "Local 2026-08-16 human test: simultaneous 3-channel acquisition at 500 Hz completed "
+                "with 15000/15000 samples, no missing/duplicate samples and no ADC rail clipping using "
+                "the documented headroom-friendly polarity. Quantitative voltage/gain calibration remains pending."
+            ),
+            "raw_signal_policy": (
+                "raw.csv stores original ADC values ch1/ch2/ch3. Sign correction, filtering, "
+                "Einthoven residual and vector calculations are analysis/display operations only."
+            ),
+            "safety_note": (
+                "Teaching/research prototype, not diagnostic. For human recording use a battery-powered laptop "
+                "with charger disconnected and no simultaneous mains-connected equipment on the subject."
+            ),
+            "user_entered_placement": placement,
+        }
+
     # Preferred path: use the modular ECG protocol/lead configuration registry.
     # This keeps lead naming future-proof: RA-LL practical, textbook Lead I/II/III,
     # chest-position-like configurations, etc.
@@ -1377,7 +1430,8 @@ class RecorderPanel(QWidget):
 
         row2.addWidget(QLabel("Ch"))
         self.channels_box = QComboBox()
-        self.channels_box.addItems(["1"])
+        # OPL_EINTHOVEN_3LEAD_UI_V02
+        self.channels_box.addItems(["1", "2", "3"])
         self.channels_box.setCurrentText("1")
         self.channels_box.currentTextChanged.connect(self.update_recommendation)
         self.channels_box.currentTextChanged.connect(self.rebuild_preview_plots)
@@ -1631,8 +1685,8 @@ class RecorderPanel(QWidget):
 
         row_control.addWidget(QLabel("Amp"))
         self.amp_target_box = QComboBox()
-        self.amp_target_box.addItems(["All", "ch1"])
-        self.amp_target_box.setToolTip("v0.1-alpha: only one ECG channel is exposed.")
+        self.amp_target_box.addItems(["All", "ch1", "ch2", "ch3"])
+        self.amp_target_box.setToolTip("Amplitude target for exposed ECG channels.")
         row_control.addWidget(self.amp_target_box)
 
         self.gain_up_btn = QPushButton("+")
@@ -2894,7 +2948,18 @@ class RecorderPanel(QWidget):
                     show_time_axis=show_time_axis
                 )
 
-                plot.setLabel("left", ch_name)
+                # OPL_EINTHOVEN_VECTOR_TEACHING_V02
+                _opl_display_label = ch_name
+                try:
+                    if self.current_protocol_name() == "ECG_EINTHOVEN_3LEAD_30S":
+                        _opl_display_label = {
+                            "ch1": "Lead I (raw ch1)",
+                            "ch2": "Lead II (raw ch2)",
+                            "ch3": "Lead III (raw ch3)",
+                        }.get(ch_name, ch_name)
+                except Exception:
+                    pass
+                plot.setLabel("left", _opl_display_label)
 
                 if show_time_axis:
                     plot.setLabel("bottom", "Time", units="MM:SS")
@@ -2918,7 +2983,17 @@ class RecorderPanel(QWidget):
                     show_time_axis=show_time_axis
                 )
 
-                plot.setLabel("left", f"{ch_name}F")
+                _opl_filtered_label = f"{ch_name}F"
+                try:
+                    if self.current_protocol_name() == "ECG_EINTHOVEN_3LEAD_30S":
+                        _opl_filtered_label = {
+                            "ch1": "Lead I filtered",
+                            "ch2": "Lead II filtered",
+                            "ch3": "Lead III filtered",
+                        }.get(ch_name, f"{ch_name}F")
+                except Exception:
+                    pass
+                plot.setLabel("left", _opl_filtered_label)
 
                 if show_time_axis:
                     plot.setLabel("bottom", "Time", units="MM:SS")

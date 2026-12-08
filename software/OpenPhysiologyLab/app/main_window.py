@@ -14,12 +14,16 @@ from app.results_panel import ResultsPanel
 from app.compare_panel import ComparePanel
 from app.machine_panel import MachinePanel
 from app.ecg_calipers_panel import ECGCalipersPanel
+from app.ecg_einthoven_vector_panel import ECGEinthovenVectorPanel
+# OPL_EINTHOVEN_VECTOR_TAB_V01
 from app.ecg_rr_pairs_panel import ECGRRPairsPanel
 from app.ecg_rr_triplets_panel import ECGRRTripletsPanel
 from app.ecg_rr_nn_table_panel import ECGRRNNTablePanel
 from app.ecg_visual_hrv_panel import ECGVisualHRVPanel
 from app.opl_4d_cardiac_anatomy_panel import OPL4DCardiacAnatomyPanel
+from app.cardiac_cycle_studio_v2 import CardiacCycleStudioV2
 from app.theme import build_stylesheet
+from app.derived_six_lead_panel import SixLeadExplorerPanel
 
 
 class OpenPhysiologyLabMainWindow(QMainWindow):
@@ -40,7 +44,10 @@ class OpenPhysiologyLabMainWindow(QMainWindow):
         self.results_panel = ResultsPanel()
         self.compare_panel = ComparePanel()
         self.ecg_calipers_panel = ECGCalipersPanel()
+        self.ecg_einthoven_vector_panel = ECGEinthovenVectorPanel()
+        self.derived_six_lead_panel = SixLeadExplorerPanel()
         self.cardiac_anatomy_panel = OPL4DCardiacAnatomyPanel()
+        self.cardiac_cycle_v2_panel = CardiacCycleStudioV2()
         try:
             self.analysis_panel.open_results_requested.connect(self.open_results_report)
         except Exception:
@@ -51,7 +58,10 @@ class OpenPhysiologyLabMainWindow(QMainWindow):
         self.tabs.addTab(self.setup_panel, "Setup")
         self.tabs.addTab(self.recorder_panel, "Recorder")
         self.tabs.addTab(self.ecg_calipers_panel, "ECG Calipers")
+        self.tabs.addTab(self.ecg_einthoven_vector_panel, "Einthoven / Vector")
+        self.tabs.addTab(self.derived_six_lead_panel, "6-Lead Explorer")
         self.tabs.addTab(self.cardiac_anatomy_panel, "4D Cardiac Anatomy")
+        self.tabs.addTab(self.cardiac_cycle_v2_panel, "Wiggers Chart")
         self.tabs.addTab(ECGRRPairsPanel(), "RR Pairs")
         self.tabs.addTab(ECGRRTripletsPanel(), "RR Triplets")
         self.tabs.addTab(ECGRRNNTablePanel(), "RR / NN Table")
@@ -63,7 +73,8 @@ class OpenPhysiologyLabMainWindow(QMainWindow):
 
         # OPL_FIRST_RELEASE_VISIBLE_TABS
         # Keep the ECG -> HRV teaching workflow visible; hide unfinished later tabs.
-        _opl_visible_tabs = ['Setup', 'Recorder', 'ECG Calipers', '4D Cardiac Anatomy', 'RR Pairs', 'RR Triplets', 'RR / NN Table', 'Visual HRV']
+        # OPL_VISIBLE_DERIVED_6LEADS_20260819
+        _opl_visible_tabs = ['Setup', 'Recorder', 'ECG Calipers', 'Einthoven / Vector', '6-Lead Explorer', '4D Cardiac Anatomy', 'Wiggers Chart', 'RR Pairs', 'RR Triplets', 'RR / NN Table', 'Visual HRV']
         _opl_visible_set = set(_opl_visible_tabs)
         try:
             for _opl_i in range(self.tabs.count() - 1, -1, -1):

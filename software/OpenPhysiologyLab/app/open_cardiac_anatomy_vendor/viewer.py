@@ -299,75 +299,8 @@ def atlas_camera_rotation(name: str) -> QQuaternion:
     return elevation_rotation * azimuth_rotation
 
 
-if gl is not None:
-    class AnatomicalGLViewWidget(gl.GLViewWidget):
-        """Two-button camera navigation with explicit interaction signals."""
-
-        cameraInteracted = pyqtSignal()
-        fitRequested = pyqtSignal()
-
-        def __init__(self, *args, **kwargs):
-            # GLViewWidget.reset() creates either Euler keys or the quaternion
-            # key according to rotationMethod. Changing opts after construction
-            # leaves the widget without opts["rotation"], and an early Windows
-            # paint event then fails before the atlas preset can repair it.
-            kwargs.pop("rotationMethod", None)
-            super().__init__(*args, rotationMethod="quaternion", **kwargs)
-
-        def mouseMoveEvent(self, event):
-            position = (
-                event.position() if hasattr(event, "position") else event.localPos()
-            )
-            if not hasattr(self, "mousePos"):
-                self.mousePos = position
-            difference = position - self.mousePos
-            self.mousePos = position
-            buttons = event.buttons()
-            if buttons & Qt.LeftButton:
-                self.orbit(-difference.x(), difference.y())
-                self.cameraInteracted.emit()
-                event.accept()
-                return
-            if buttons & (Qt.RightButton | Qt.MiddleButton):
-                self.pan(
-                    difference.x(), difference.y(), 0.0, relative="view"
-                )
-                self.cameraInteracted.emit()
-                event.accept()
-                return
-            super().mouseMoveEvent(event)
-
-        def mouseDoubleClickEvent(self, event):
-            if event.button() == Qt.LeftButton:
-                self.fitRequested.emit()
-                event.accept()
-                return
-            super().mouseDoubleClickEvent(event)
-
-
-    class DynamicMeshItem(gl.GLMeshItem):
-        """GL mesh whose constant topology can receive position-only updates."""
-
-        def __init__(self, *args, **kwargs):
-            self._position_dirty = False
-            super().__init__(*args, **kwargs)
-
-        def set_vertexes_fast(self, vertices):
-            """Change geometry positions without re-uploading faces or normals."""
-
-            self.vertexes = np.ascontiguousarray(vertices, dtype=np.float32)
-            self._position_dirty = True
-            self.update()
-
-        def parseMeshData(self):
-            dirty = super().parseMeshData()
-            if self._position_dirty:
-                dirty |= MeshDirtyFlag.POSITION
-                self._position_dirty = False
-            return dirty
-else:
-    AnatomicalGLViewWidget = None
-    DynamicMeshItem = None
+from .cardiac_gl import AnatomicalGLViewWidget, DynamicMeshItem
+from .cardiac_mesh_renderer import CardiacMeshRenderer
 
 
 PHASE_COLOURS = {
@@ -644,12 +577,19 @@ class CardiacAnatomyViewer(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.study = None
-        self._mesh_items = {}
-        self._mesh_topology_keys = {}
-        self._mesh_centres = {}
-        self._mesh_cache = {}
-        self._normal_cache = {}
-        self._study_revision = 0
+        self._mesh_renderer = CardiacMeshRenderer(
+            self,
+            mesh_shader=MESH_SHADER,
+            depth_glass_shader=DEPTH_GLASS_SHADER,
+        )
+        # Temporary compatibility aliases while the remaining viewer helpers
+        # are migrated in later refactor stages.
+        self._mesh_items = self._mesh_renderer.mesh_items
+        self._mesh_topology_keys = self._mesh_renderer.mesh_topology_keys
+        self._mesh_centres = self._mesh_renderer.mesh_centres
+        self._mesh_cache = self._mesh_renderer.mesh_cache
+        self._normal_cache = self._mesh_renderer.normal_cache
+        self._study_revision = self._mesh_renderer.study_revision
         self._playback_phase = 0.0
         self._playback_start_phase = 0.0
         self._playback_beat_index = 0
@@ -1562,18 +1502,8 @@ class CardiacAnatomyViewer(QWidget):
         self._playback_beat_index = 0
         self._playback_start_sequence_position = 0.0
         self._playback_start_sequence_ms = 0.0
-        self._study_revision += 1
-        self._mesh_cache.clear()
-        self._normal_cache.clear()
-        for item in self._mesh_items.values():
-            if self.gl_view is not None:
-                try:
-                    self.gl_view.removeItem(item)
-                except Exception:
-                    pass
-        self._mesh_items.clear()
-        self._mesh_topology_keys.clear()
-        self._mesh_centres.clear()
+        self._mesh_renderer.reset_for_new_study()
+        self._study_revision = self._mesh_renderer.study_revision
         self.frame_slider.blockSignals(True)
         self.frame_slider.setRange(0, max(0, study.n_frames - 1))
         self.frame_slider.setValue(0)
@@ -2229,11 +2159,9 @@ class CardiacAnatomyViewer(QWidget):
         name = str(name)
         if name not in ATLAS_CAMERA_EULER:
             return
-        rotation = (
-            self._saved_opening_rotation()
-            if name == "Anterior"
-            else None
-        )
+        rotation = None
+        if name == "Anterior" and not getattr(self, "_opl_force_builtin_camera", False):
+            rotation = self._saved_opening_rotation()
         if rotation is None:
             rotation = atlas_camera_rotation(name)
         self.gl_view.setCameraPosition(rotation=rotation)
@@ -2254,8 +2182,13 @@ class CardiacAnatomyViewer(QWidget):
                 for label, check in self.chamber_checks.items():
                     if not check.isChecked():
                         continue
+                    fit_frame = (
+                        0
+                        if getattr(self, "_opl_force_builtin_camera", False)
+                        else self.frame_slider.value()
+                    )
                     mesh = self.study.mesh_for_label(
-                        self.frame_slider.value(),
+                        fit_frame,
                         label,
                         source_faithful=(
                             source_mode or self._source_motion_for_label(label)
@@ -2278,8 +2211,22 @@ class CardiacAnatomyViewer(QWidget):
                 minimum, maximum = -0.5 * extent[::-1], 0.5 * extent[::-1]
             centre = 0.5 * (minimum + maximum)
             radius = max(1.0, 0.5 * float(np.linalg.norm(maximum - minimum)))
-            fov = float(self.gl_view.opts.get("fov", 60.0))
-            distance = radius / max(np.tan(np.deg2rad(fov * 0.5)), 0.2) * 1.45
+
+            # GLViewWidget defines `fov` horizontally. In a short/wide
+            # viewport the vertical field of view is much narrower.
+            fov_x_deg = float(self.gl_view.opts.get("fov", 60.0))
+            width_px = max(1.0, float(self.gl_view.width()))
+            height_px = max(1.0, float(self.gl_view.height()))
+            tan_half_x = max(np.tan(np.deg2rad(fov_x_deg * 0.5)), 1e-4)
+            tan_half_y = tan_half_x * (height_px / width_px)
+            half_x = np.arctan(tan_half_x)
+            half_y = np.arctan(max(tan_half_y, 1e-4))
+            limiting_half_angle = max(1e-4, min(half_x, half_y))
+
+            # Bounding sphere fit with a small teaching-view margin.
+            fit_margin = 1.10 if getattr(self, "_opl_force_builtin_camera", False) else 1.06
+            distance = radius / max(np.sin(limiting_half_angle), 1e-4) * fit_margin
+
             self.gl_view.opts["center"] = QVector3D(*[float(v) for v in centre])
             self.gl_view.setCameraPosition(distance=distance)
             self._update_transparent_draw_order()
@@ -2293,168 +2240,16 @@ class CardiacAnatomyViewer(QWidget):
         )
 
     def _render_meshes(self, frame_index=None, phase=None, time_phase=None):
-        if self.study is None or self.gl_view is None or gl is None:
-            return
-        source_mode = self._source_motion_mode() and getattr(
-            self.study, "is_open_heart_atlas", False
+        self._mesh_renderer.render(
+            frame_index=frame_index,
+            phase=phase,
+            time_phase=time_phase,
         )
-        active_labels = set()
-        try:
-            for label, definition in ANATOMY.items():
-                if not self.chamber_checks[label].isChecked():
-                    continue
-                label_source_mode = source_mode or (
-                    getattr(self.study, "is_open_heart_atlas", False)
-                    and self._source_motion_for_label(label)
-                )
-                if phase is not None and hasattr(self.study, "mesh_for_phase"):
-                    mesh = self.study.mesh_for_phase(
-                        phase, label, source_faithful=label_source_mode
-                    )
-                else:
-                    key = (
-                        self._study_revision,
-                        int(frame_index),
-                        label,
-                        label_source_mode,
-                    )
-                    if key not in self._mesh_cache:
-                        if getattr(self.study, "is_open_heart_atlas", False):
-                            self._mesh_cache[key] = self.study.mesh_for_label(
-                                int(frame_index),
-                                label,
-                                source_faithful=label_source_mode,
-                            )
-                        else:
-                            self._mesh_cache[key] = self.study.mesh_for_label(
-                                int(frame_index), label
-                            )
-                    mesh = self._mesh_cache[key]
-                if mesh is None:
-                    continue
-                vertices, faces = mesh
-                if (
-                    time_phase is not None
-                    and not label_source_mode
-                    and label in {12, 13, 14, 15}
-                    and self._procedural_valve_overlay_enabled()
-                ):
-                    overlay_rate = int(
-                        round(
-                            np.clip(
-                                self._current_timing().heart_rate_bpm,
-                                MIN_SUPPORTED_HEART_RATE,
-                                MAX_SUPPORTED_HEART_RATE,
-                            )
-                        )
-                    )
-                    opening = valve_open_fraction(
-                        label, time_phase, overlay_rate
-                    )
-                    if (
-                        phase is not None
-                        and hasattr(self.study, "procedural_valve_mesh")
-                    ):
-                        vertices, faces = self.study.procedural_valve_mesh(
-                            label, phase, opening, current_vertices=vertices
-                        )
-                    elif hasattr(self.study, "animate_valve_vertices"):
-                        vertices = self.study.animate_valve_vertices(
-                            label, vertices, opening
-                        )
-                faces = self._cutaway_faces(
-                    vertices, faces, label, label_source_mode
-                )
-                if not len(faces):
-                    continue
-                red, green, blue = self._colour_for_label(label)
-                opacity = self._opacity_for_label(label)
-                topology_frame = (
-                    None
-                    if getattr(self.study, "is_open_heart_atlas", False)
-                    else int(frame_index)
-                )
-                normal_key = (
-                    self._study_revision,
-                    label,
-                    label_source_mode,
-                    self.cutaway_slider.value(),
-                    topology_frame,
-                )
-                topology_key = normal_key + (len(vertices), len(faces))
-                item = self._mesh_items.get(label)
-                if item is None:
-                    mesh_data = self._mesh_data_with_cached_normals(
-                        vertices, faces, normal_key
-                    )
-                    item = DynamicMeshItem(
-                        meshdata=mesh_data,
-                        color=(red, green, blue, opacity),
-                        smooth=True,
-                        computeNormals=True,
-                        shader=MESH_SHADER,
-                        drawEdges=False,
-                    )
-                    self.gl_view.addItem(item)
-                    self._mesh_items[label] = item
-                    self._mesh_topology_keys[label] = topology_key
-                elif (
-                    self._mesh_topology_keys.get(label) == topology_key
-                    and item.vertexes is not None
-                ):
-                    item.opts["color"] = (red, green, blue, opacity)
-                    item.set_vertexes_fast(vertices)
-                else:
-                    mesh_data = self._mesh_data_with_cached_normals(
-                        vertices, faces, normal_key
-                    )
-                    # Keep the OpenGL item and camera interaction alive. Replacing
-                    # every item on every tick caused the visible stop-start motion.
-                    item.setMeshData(
-                        meshdata=mesh_data,
-                        color=(red, green, blue, opacity),
-                        smooth=True,
-                        computeNormals=True,
-                        drawEdges=False,
-                    )
-                    self._mesh_topology_keys[label] = topology_key
-                self._mesh_centres[label] = 0.5 * (
-                    np.asarray(vertices).min(axis=0)
-                    + np.asarray(vertices).max(axis=0)
-                )
-                desired_shader = (
-                    DEPTH_GLASS_SHADER
-                    if self._uses_depth_cued_transparency(opacity)
-                    else MESH_SHADER
-                )
-                if item.opts.get("shader") != desired_shader:
-                    item.setShader(desired_shader)
-                self._apply_mesh_render_state(item, label, opacity)
-                item.setVisible(True)
-                active_labels.add(label)
-            for label, item in self._mesh_items.items():
-                if label not in active_labels:
-                    item.setVisible(False)
-            self._update_transparent_draw_order()
-            self.gl_view.update()
-        except MissingImagingDependency as exc:
-            self.status_label.setText(str(exc))
-        except Exception as exc:
-            self.status_label.setText(f"3D surface could not be regenerated: {exc}")
 
     def _mesh_data_with_cached_normals(self, vertices, faces, normal_key):
-        mesh_data = gl.MeshData(vertexes=vertices, faces=faces)
-        normals = self._normal_cache.get(normal_key)
-        if normals is None or len(normals) != len(vertices):
-            normals = np.asarray(mesh_data.vertexNormals(), dtype=np.float32)
-            self._normal_cache[normal_key] = normals
-        else:
-            # The atlas topology is constant through the cycle. Reusing reference
-            # lighting normals avoids a very expensive normal recomputation while
-            # the anatomical vertices continue to move. Normals affect shading
-            # only; they never alter geometry or spatial measurements.
-            mesh_data._vertexNormals = normals
-        return mesh_data
+        return self._mesh_renderer.mesh_data_with_cached_normals(
+            vertices, faces, normal_key
+        )
 
     def _opacity_for_label(self, label: int) -> float:
         scale = self.opacity_slider.value() / 100.0
@@ -2781,14 +2576,12 @@ class CardiacAnatomyViewer(QWidget):
             self._set_phase(self._playback_phase, restart_clock=False)
 
     def _invalidate_all_meshes(self):
-        self._study_revision += 1
-        self._mesh_cache.clear()
-        self._normal_cache.clear()
+        self._mesh_renderer.invalidate()
+        self._study_revision = self._mesh_renderer.study_revision
 
     def _mask_was_edited(self, frame_index, label):
-        self._study_revision += 1
-        self._mesh_cache.clear()
-        self._normal_cache.clear()
+        self._mesh_renderer.invalidate()
+        self._study_revision = self._mesh_renderer.study_revision
         self._mesh_refresh_timer.start()
         self.status_label.setText(
             "Mask edited. Inspect adjacent slices and frames; source MRI remains unchanged."

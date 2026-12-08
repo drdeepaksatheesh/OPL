@@ -69,6 +69,59 @@ ECG_LEAD_CONFIGURATIONS = {
         ),
     },
 
+    # OPL_EINTHOVEN_3LEAD_UI_V02
+    "EINTHOVEN_3LEAD_NPG_HEADROOM": {
+        "lead_config_key": "EINTHOVEN_3LEAD_NPG_HEADROOM",
+        "display_label": "Simultaneous Einthoven Leads I, II and III",
+        "measurement_axis": "Three independent frontal-plane limb axes",
+        "lead_label": "Leads I / II / III",
+        "standard_status": (
+            "Teaching/research prototype. Three limb leads are acquired independently "
+            "with NPG Lite headroom-friendly hardware polarity and restored to textbook "
+            "polarity only in display/analysis. Not diagnostic."
+        ),
+        "textbook_equivalent": (
+            "Lead I = LA - RA; Lead II = LL - RA; Lead III = LL - LA."
+        ),
+        "npg_lite_practical_mapping": {
+            "A0P": "RA / right arm (raw CH1 positive)",
+            "A0N": "LA / left arm (raw CH1 negative)",
+            "A1P": "RA / right arm (raw CH2 positive)",
+            "A1N": "LL / left leg (raw CH2 negative)",
+            "A2P": "LA / left arm (raw CH3 positive)",
+            "A2N": "LL / left leg (raw CH3 negative)",
+            "REF": "RL / right leg",
+        },
+        "body_mapping": {
+            "RA / right arm": "A0P + A1P",
+            "LA / left arm": "A0N + A2P",
+            "LL / left leg": "A1N + A2N",
+            "RL / right leg": "REF",
+        },
+        "local_polarity_evidence": {
+            "validated_raw_mapping": {
+                "ch1": "RA - LA",
+                "ch2": "RA - LL",
+                "ch3": "LA - LL",
+            },
+            "textbook_transform": {
+                "Lead I": "-ch1",
+                "Lead II": "-ch2",
+                "Lead III": "-ch3",
+            },
+            "validation_date": "2026-08-16",
+            "validation_summary": (
+                "Three simultaneous channels at 500 Hz recorded 15000/15000 samples "
+                "with no missing/duplicate samples and no ADC rail clipping."
+            ),
+        },
+        "documentation_note": (
+            "Keep A0N/A1N/A2N switches on their individual N inputs, not CN. "
+            "Use one RA electrode split to A0P+A1P, one LA electrode split to A0N+A2P, "
+            "one LL electrode split to A1N+A2N, and RL to REF. Raw ADC data remain unmodified."
+        ),
+    },
+
     "TEXTBOOK_LEAD_I_LA_MINUS_RA": {
         "lead_config_key": "TEXTBOOK_LEAD_I_LA_MINUS_RA",
         "display_label": "Textbook Lead I",
@@ -144,6 +197,46 @@ ECG_FILTER_PRESETS = {
 # ------------------------------------------------------------
 
 ECG_PROTOCOLS = {
+    # OPL_EINTHOVEN_3LEAD_V01
+    "ECG_EINTHOVEN_3LEAD_30S": {
+        "signal_type": "ECG",
+        "protocol_name": "ECG_EINTHOVEN_3LEAD_30S",
+        "display_name": "Einthoven 3-lead limb ECG - 30 s",
+        "description": (
+            "Simultaneously acquires three independent limb-axis ECG channels with NPG Lite "
+            "for experimental verification of Einthoven's law and later frontal-plane vector teaching."
+        ),
+        "duration_seconds": 30,
+        "duration_text": "00:00:30.000",
+        "sample_rate_hz": 500,
+        "channels": 3,
+        "lead_config_key": "EINTHOVEN_3LEAD_NPG_HEADROOM",
+        "electrode_placement": (
+            "Four limb electrodes. RA feeds A0P + A1P; LA feeds A0N + A2P; "
+            "LL feeds A1N + A2N; RL feeds REF. "
+            "A0N/A1N/A2N switches remain on their individual N inputs, NOT CN."
+        ),
+        "filter_preset_key": "basic_ecg_0_5_40_notch",
+        "machine_evaluation_focus": [
+            "three-channel simultaneous acquisition",
+            "ADC headroom and clipping on ch1/ch2/ch3",
+            "missing samples",
+            "Einthoven consistency",
+            "R-peak timing usability",
+        ],
+        "recommended_use": (
+            "Teaching/research prototype for simultaneous Lead I/II/III acquisition. "
+            "Use a battery-powered laptop, charger disconnected, and no simultaneous mains-connected "
+            "equipment on the subject."
+        ),
+        "interpretation_note": (
+            "Raw hardware polarities are intentionally reversed for NPG Lite ADC headroom: "
+            "CH1=RA-LA, CH2=RA-LL, CH3=LA-LL. "
+            "Textbook analysis uses Lead I=-CH1, Lead II=-CH2, Lead III=-CH3. "
+            "Do not overwrite raw.csv. Not diagnostic."
+        ),
+    },
+
     "ECG_HEADROOM_60S": {
         "signal_type": "ECG",
         "protocol_name": "ECG_HEADROOM_60S",

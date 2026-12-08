@@ -14,7 +14,7 @@ from PyQt5.QtWidgets import (
     QGroupBox, QSpinBox, QSlider, QFrame, QSizePolicy,
 )
 
-from app.open_cardiac_anatomy_vendor.viewer import CardiacAnatomyViewer
+from app.open_cardiac_anatomy_vendor.cardiac_viewport import CardiacViewportBridge
 
 
 GOLD = "#D4AF37"
@@ -102,15 +102,16 @@ class OPL4DCardiacAnatomyPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._syncing_slider = False
+        self._camera_before_hide = None
 
-        # The standalone viewer is used only as a rendering/motion engine.
-        # Its application shell remains hidden and is never embedded in OPL.
-        self.engine = CardiacAnatomyViewer(self)
+        # OPL now depends on a dedicated viewport/timing boundary rather than
+        # importing the standalone OCA application class directly.
+        self.engine = CardiacViewportBridge(self)
         self.engine.hide()
 
         self._build_ui()
-        self._detach_gl_view_into_opl()
-        self._detach_ecg_trace_into_opl()
+        self._embed_gl_view_into_opl()
+        self._embed_ecg_trace_into_opl()
 
         self.ui_timer = QTimer(self)
         self.ui_timer.setInterval(100)
@@ -189,34 +190,27 @@ class OPL4DCardiacAnatomyPanel(QWidget):
         view.setSpacing(6)
 
         self.view_box = QComboBox()
-        self.view_box.addItems([
-            "External anatomy + coronaries",
-            "Ventricular walls + myocardium",
-            "Four chambers",
-            "Valve orifices",
-            "Coronary circulation",
-            "Source-motion surfaces",
-            "Registered atlas overview",
-        ])
+        self.view_box.addItems(list(self.engine.available_view_names()))
         self.view_box.currentIndexChanged.connect(self._view_changed)
         view.addWidget(self.view_box, 1)
 
         self.camera_box = QComboBox()
-        self.camera_box.addItems([
-            "Free rotation",
-            "Anterior",
-            "Posterior",
-            "Left lateral",
-            "Right lateral",
-            "Superior",
-            "Inferior",
-        ])
+        self.camera_box.addItems(list(self.engine.available_camera_names()))
         self.camera_box.currentTextChanged.connect(self._camera_changed)
         view.addWidget(self.camera_box)
 
         fit_btn = QPushButton("Fit")
+        fit_btn.setToolTip("Fit the currently visible cardiac anatomy inside the viewport.")
         fit_btn.clicked.connect(self._fit)
         view.addWidget(fit_btn)
+
+        reset_view_btn = QPushButton("Reset")
+        reset_view_btn.setToolTip(
+            "Recover the standard External anatomy + coronaries view, "
+            "restore the anterior camera, fit the model, and force a fresh render."
+        )
+        reset_view_btn.clicked.connect(self._reset_visual_view)
+        view.addWidget(reset_view_btn)
         controls.addWidget(view_box, 1)
 
         step_box = QGroupBox("Phase")
@@ -258,9 +252,9 @@ class OPL4DCardiacAnatomyPanel(QWidget):
 
         root.addWidget(self.viewport_frame, 1)
 
-        # OPL-native synchronized ECG strip. The actual canvas is detached
-        # from the hidden OCA engine so there is only ONE recording, ONE set
-        # of reviewed R triggers and ONE playback clock.
+        # OPL-native synchronized ECG strip. The viewport boundary transfers
+        # the proven canvas into this host while preserving one recording,
+        # one reviewed R-trigger set and one playback clock.
         self.ecg_frame = QFrame()
         self.ecg_frame.setObjectName("cardiacEcgDeck")
         self.ecg_frame.setStyleSheet(
@@ -411,15 +405,15 @@ class OPL4DCardiacAnatomyPanel(QWidget):
         if hasattr(self, "subtitle"):
             ecg_active = False
             try:
-                ecg_active = bool(self.engine._ecg_gating_active())
+                ecg_active = bool(self.engine.ecg_gating_active())
             except Exception:
                 pass
             self.subtitle.setVisible(
                 self.height() >= (860 if ecg_active else 760)
             )
 
-    def _detach_gl_view_into_opl(self):
-        gl_view = getattr(self.engine, "gl_view", None)
+    def _embed_gl_view_into_opl(self):
+        gl_view = self.engine.take_gl_view(self.viewport_frame)
         if gl_view is None:
             self.missing_view_label.setText(
                 "3D view unavailable. PyOpenGL / pyqtgraph.opengl could not initialise."
@@ -430,20 +424,18 @@ class OPL4DCardiacAnatomyPanel(QWidget):
         self.missing_view_label.deleteLater()
         self.missing_view_label = None
 
-        gl_view.setParent(self.viewport_frame)
         gl_view.setMinimumSize(0, 0)
         gl_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.viewport_layout.addWidget(gl_view, 1)
         gl_view.show()
 
-    def _detach_ecg_trace_into_opl(self):
-        trace = getattr(self.engine, "ecg_trace", None)
+    def _embed_ecg_trace_into_opl(self):
+        trace = self.engine.take_ecg_trace(self.ecg_frame)
         if trace is None:
             self.ecg_status_label.setText("ECG canvas unavailable")
             self.load_ecg_btn.setEnabled(False)
             return
 
-        trace.setParent(self.ecg_frame)
         trace.setMinimumHeight(118)
         trace.setMaximumHeight(158)
         try:
@@ -464,10 +456,21 @@ class OPL4DCardiacAnatomyPanel(QWidget):
 
     def _initialise_engine_state(self):
         try:
-            self.engine.heart_rate_spin.setValue(72)
-            self.engine.view_mode_combo.setCurrentIndex(0)
-            self.engine.orientation_combo.setCurrentText("Anterior")
-            self.engine.reset_view()
+            self.engine.set_heart_rate(72)
+
+            self.view_box.blockSignals(True)
+            self.view_box.setCurrentText("External anatomy + coronaries")
+            self.view_box.blockSignals(False)
+            self.engine.set_view_name("External anatomy + coronaries")
+
+            self.camera_box.blockSignals(True)
+            self.camera_box.setCurrentText("Anterior")
+            self.camera_box.blockSignals(False)
+            self.engine.set_orientation("Anterior")
+
+            self.engine.fit_view()
+            self.engine.refresh_view()
+            self._camera_before_hide = self.engine.capture_camera_state()
             self._speed_changed()
         except Exception:
             pass
@@ -561,53 +564,105 @@ class OPL4DCardiacAnatomyPanel(QWidget):
 
     def _heart_rate_changed(self, value):
         try:
-            self.engine.heart_rate_spin.setValue(int(value))
-            self.engine._playback_rate_changed()
+            self.engine.set_heart_rate(int(value))
         except Exception:
             pass
 
     def _speed_changed(self):
         speed = float(self.speed_box.currentData() or 1.0)
         try:
-            combo = self.engine.playback_speed_combo
-            best = min(
-                range(combo.count()),
-                key=lambda i: abs(float(combo.itemData(i)) - speed),
-            )
-            combo.setCurrentIndex(best)
+            self.engine.set_playback_speed(speed)
         except Exception:
             pass
 
     def _view_changed(self, index):
-        # OPL-facing names map directly to the proven OCA rendering presets.
-        engine_index = max(0, min(int(index), self.engine.view_mode_combo.count() - 1))
         try:
-            self.engine.view_mode_combo.setCurrentIndex(engine_index)
+            self.engine.set_view_name(self.view_box.currentText())
         except Exception:
             pass
 
     def _camera_changed(self, text):
         try:
-            self.engine.orientation_combo.setCurrentText(str(text))
+            text = str(text)
+            self.engine.set_orientation(text)
+            if text != "Free rotation":
+                self.engine.fit_view()
+                self.engine.refresh_view()
+                self._camera_before_hide = self.engine.capture_camera_state()
         except Exception:
             pass
 
     def _fit(self):
         try:
-            self.engine.reset_view()
+            self.engine.fit_view()
+            self.engine.refresh_view()
         except Exception:
             pass
 
+    def _reset_visual_view(self):
+        """Restore the canonical OPL external teaching view."""
+        try:
+            self.view_box.blockSignals(True)
+            self.view_box.setCurrentText("External anatomy + coronaries")
+            self.view_box.blockSignals(False)
+
+            self.camera_box.blockSignals(True)
+            self.camera_box.setCurrentText("Anterior")
+            self.camera_box.blockSignals(False)
+
+            self.engine.set_view_name("External anatomy + coronaries")
+            self.engine.set_orientation("Anterior")
+            self.engine.fit_view()
+            self.engine.refresh_view()
+            self._camera_before_hide = self.engine.capture_camera_state()
+        except Exception:
+            pass
+        self._sync_from_engine()
+
+    def _restore_after_tab_show(self):
+        """Restore a deterministic camera after the 4D tab becomes visible."""
+        try:
+            self.engine.set_rendering_suspended(False)
+
+            selected = str(self.camera_box.currentText() or "Anterior")
+            if selected != "Free rotation":
+                self.engine.set_orientation(selected)
+                self.engine.fit_view()
+                self.engine.refresh_view()
+                self._camera_before_hide = self.engine.capture_camera_state()
+            else:
+                self.engine.refresh_view()
+                if self._camera_before_hide is not None:
+                    self.engine.restore_camera_state(self._camera_before_hide)
+                self.engine.refresh_view()
+        except Exception:
+            pass
+
+    def hideEvent(self, event):
+        try:
+            if str(self.camera_box.currentText()) == "Free rotation":
+                self._camera_before_hide = self.engine.capture_camera_state()
+            else:
+                self._camera_before_hide = None
+            self.engine.set_rendering_suspended(True)
+        except Exception:
+            self._camera_before_hide = None
+        super().hideEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(80, self._restore_after_tab_show)
+
     def _jump_phase(self, direction):
         try:
-            self.engine._jump_relative_phase(int(direction))
+            self.engine.jump_phase(int(direction))
         except Exception:
             pass
         self._sync_from_engine()
 
     def _step_ms(self, delta_ms):
         try:
-            self.engine._step_time_ms(float(delta_ms))
+            self.engine.step_time_ms(float(delta_ms))
         except Exception:
             pass
         self._sync_from_engine()
@@ -616,7 +671,7 @@ class OPL4DCardiacAnatomyPanel(QWidget):
         if self._syncing_slider:
             return
         try:
-            self.engine._timeline_changed(int(value))
+            self.engine.set_timeline_value(int(value))
         except Exception:
             pass
         self._sync_from_engine()
@@ -641,19 +696,26 @@ class OPL4DCardiacAnatomyPanel(QWidget):
     def _sync_from_engine(self):
         try:
             self._sync_ecg_panel_state()
-            active = bool(self.engine._timer.isActive())
+            active = bool(self.engine.playback_active())
             self.play_btn.setText("❚❚ Pause" if active else "▶ Play")
 
-            phase = float(getattr(self.engine, "_playback_phase", 0.0)) % 1.0
-            timing = self.engine._current_timing()
+            try:
+                actual_camera = str(self.engine.current_orientation())
+                if actual_camera and self.camera_box.currentText() != actual_camera:
+                    self.camera_box.blockSignals(True)
+                    self.camera_box.setCurrentText(actual_camera)
+                    self.camera_box.blockSignals(False)
+            except Exception:
+                pass
+
+            phase = float(self.engine.playback_phase()) % 1.0
+            timing = self.engine.current_timing()
             phase_record, _ = timing.phase_at_fraction(phase)
 
             elapsed_ms = phase * timing.cycle_ms
-            durations = self.engine._sequence_durations_ms()
-            beat_index = int(
-                getattr(self.engine, "_playback_beat_index", 0)
-            )
-            beat_count = int(self.engine._beat_sequence_count())
+            durations = self.engine.sequence_durations_ms()
+            beat_index = int(self.engine.playback_beat_index())
+            beat_count = int(self.engine.beat_sequence_count())
 
             sequence_elapsed_ms = (
                 float(sum(durations[:beat_index])) + elapsed_ms
@@ -661,7 +723,7 @@ class OPL4DCardiacAnatomyPanel(QWidget):
             sequence_total_ms = float(sum(durations))
 
             try:
-                ecg_gated = bool(self.engine._ecg_gating_active())
+                ecg_gated = bool(self.engine.ecg_gating_active())
             except Exception:
                 ecg_gated = False
 
