@@ -30,7 +30,7 @@ def locate_opl_root(explicit=None):
 
     raise FileNotFoundError(
         "Could not locate software/OpenPhysiologyLab. "
-        "Run this script from D:\\Projects\\OPL\\software\\OpenPhysiologyLab "
+        "Run this script from the software\\OpenPhysiologyLab folder "
         "or pass --opl-root."
     )
 

@@ -1,5 +1,5 @@
 @echo off
-cd /d "D:\Projects\OPL\software\OpenPhysiologyLab"
+cd /d "%~dp0"
 echo Using local virtual environment...
 if "%~1"=="" (
   echo ERROR: raw.csv path argument required.

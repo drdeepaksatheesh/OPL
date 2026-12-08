@@ -18,6 +18,16 @@ New users should begin with docs/start_here.md.
 
 ---
 
+## PHYSICON 2026 build (v0.3.0-alpha)
+
+The current desktop build runs from three-lead ECG acquisition to the cardiac-cycle visualisation:
+
+Setup → Recorder (three-channel limb-axis ECG) → ECG Calipers → Einthoven / Vector → 6-Lead Explorer → 4D Cardiac Anatomy → Wiggers Chart
+
+See [RELEASE_NOTES_v0.3.0-alpha.md](RELEASE_NOTES_v0.3.0-alpha.md) for what each tab does and the scientific boundary of the model-based cardiac animation. The sections below describe the original v0.1-alpha single-channel workflow, which is still available.
+
+---
+
 ## Current v0.1-alpha scope
 
 OpenPhysiologyLab v0.1-alpha currently supports:
